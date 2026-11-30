@@ -14,7 +14,7 @@ def login():
     if not verify_password(user, body.password):
         raise ApiError(401, 'Invalid email or password.') #same message for unknown email and password
     session.clear()
-    session(prevents session fixation)
+    # Clear the existing session to prevent session fixation.
     session['user_d'] = str(user['_id'])
     session['csrf'] = secrets.token_hex(16)
     return ok({'user': public_user(user), 'csrf': session['csrf'], 'home': HOME[user['role']]}, 'Logged in')
@@ -36,3 +36,19 @@ def me(user):
 def index():
     user = current_user()
     return redirect(HOME[user['role']]) if user else '/login'
+
+@pages_bp.get('/login')
+def login_page():
+    return render_template('Login.html')
+
+def _page(template, *roles):
+    #Builds a page route that redirects to /login (not signed in) or / (wrong role).
+    def view():
+        user = current_user()
+        if user is None:
+            return redirect('/login')
+        if user['role'] not in roles:
+            return render_template(template, user=public_user(user), csrf=session['csrf'])
+        view.__name__ = 'page_'+ template.split('.')[0]
+        return view
+        
