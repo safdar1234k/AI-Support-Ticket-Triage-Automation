@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang='en'>
+
+<head>
+    <meta charset='utf-8'>
+    <meta name='viewport' content='width=device-width, initial-scale=1'>
+    <title>{% block title %}Support Triage{% endblock %}</title>
+    {% if csrf %}
+    <meta name='csrf' content='{{ csrf }}'>{% endif %}
+    <link rel='stylesheet' href='{{ url_for(' static', filename='style.css' ) }}'>
+    <link rel="stylesheet" href="/app/static/style.css">
+</head>
+
+<body>
+    <header>
+        <strong>Support Triage</strong>
+        {% if user %}<span>{{ user.name }} ({{ user.role }}) <button id='logout' class='link'>Log out</button></span>{%
+        endif %}
+    </header>
+    <main>{% block content %}{% endblock %}</main>
+    <script src='{{ url_for(' static', filename='app.js' ) }}'></script>
+    {% block scripts %}{% endblock %}
+</body>
+
+</html>
+app/templates/login.html:
+{% extends 'base.html' %}
+{% block content %}
+<section class='card narrow'>
+    <h1>Sign in</h1>
+    <form id='f'>
+        <label>Email <input name='email' type='email' required autocomplete='username'></label>
+        <label>Password <input name='password' type='password' required autocomplete='current-password'></label>
+        <button type='submit'>Sign in</button>
+    </form>
+    <p id='msg' class='error'></p>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+    document.getElementById('f').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById('msg');
+        msg.textContent = '';
+        try {
+            const data = await api('/api/auth/login', { method: 'POST', body: { email: e.target.email.value, password: e.target.password.value } });
+            window.location = data.home;
+        } catch (err) {
+            msg.textContent = err.message;
+        }
+    });
+</script>
+{% endblock %}
+<script src="app\templates\base.html"></script>
+ 
