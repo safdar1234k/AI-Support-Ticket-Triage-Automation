@@ -1,0 +1,75 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class='card'>
+  <h2>New ticket</h2>
+  <form id='new'>
+    <label>Subject <input name='subject' required minlength='5' maxlength='150'></label>
+    <label>Describe the problem <textarea name='description' rows='5' required minlength='10' maxlength='4000'></textarea></label>
+    <button type='submit'>Submit ticket</button> <span id='msg' class='muted'></span>
+  </form>
+</section>
+<section class='card'>
+  <h2>My tickets</h2>
+  <table><thead><tr><th>ID</th><th>Subject</th><th>Status</th><th>Created</th></tr></thead><tbody id='list'></tbody></table>
+</section>
+<section class='card' id='detail' hidden></section>
+{% endblock %}
+{% block scripts %}
+<script>
+function newKey() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return String(Date.now()) + '-' + Math.random().toString(16).slice(2);
+}
+let idempotencyKey = newKey();   // one key per attempt: a retry reuses it, a brand-new ticket gets a new one
+
+async function loadList() {
+  const rows = await api('/api/tickets/my');
+  document.getElementById('list').replaceChildren(...rows.map(t =>
+    el('tr', {class: 'row', onclick: () => openTicket(t.ticket_id)},
+      el('td', {}, t.ticket_id), el('td', {}, t.subject), el('td', {}, t.status),
+      el('td', {}, t.created_at.slice(0, 16).replace('T', ' ')))));
+}
+
+function replyForm(t) {
+  if (t.status === 'closed') return el('p', {class: 'muted'}, 'This ticket is closed.');
+  const box = el('textarea', {rows: 3, placeholder: 'Write a reply', maxlength: '4000'});
+  return el('div', {}, box, el('button', {onclick: async () => {
+    try {
+      await api('/api/tickets/' + encodeURIComponent(t.ticket_id) + '/reply', {method: 'POST', body: {body: box.value}});
+      await openTicket(t.ticket_id);
+      await loadList();
+    } catch (err) { alert(err.message); }
+  }}, 'Send reply'));
+}
+
+async function openTicket(id) {
+  const t = await api('/api/tickets/' + encodeURIComponent(id));
+  const box = document.getElementById('detail');
+  box.hidden = false;
+  box.replaceChildren(
+    el('h2', {}, t.ticket_id + ' - ' + t.subject),
+    el('p', {}, t.description),
+    el('p', {class: 'muted'}, 'Status: ' + t.status),
+    ...(t.resolution_summary ? [el('p', {}, 'Resolution: ' + t.resolution_summary)] : []),
+    ...t.replies.map(r => el('p', {}, el('strong', {}, r.from + ': '), r.body)),
+    replyForm(t));
+}
+
+document.getElementById('new').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('msg');
+  msg.textContent = 'Submitting...';
+  try {
+    const t = await api('/api/tickets', {method: 'POST', headers: {'Idempotency-Key': idempotencyKey},
+      body: {subject: e.target.subject.value, description: e.target.description.value}});
+    msg.textContent = 'Received: ' + t.ticket_id;
+    e.target.reset();
+    idempotencyKey = newKey();
+    await loadList();
+  } catch (err) {
+    msg.textContent = err.message + ' (pressing Submit again is safe)';
+  }
+});
+loadList();
+</script>
+{% endblock %}
