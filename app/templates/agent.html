@@ -1,0 +1,132 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class='tabs' id='tabs'></div>
+<div class='grid'>
+  <section class='card'><h3 id='qtitle'></h3><table id='queue'></table></section>
+  <section class='card' id='detail'><p class='muted'>Select a ticket.</p></section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const ME = {{ user|tojson }};
+const VIEWS = [['assigned', 'Assigned'], ['unassigned', 'Unassigned'], ['high', 'High'], ['urgent', 'Urgent'],
+               ['pending', 'Pending'], ['resolved', 'Resolved'], ['review', 'Needs review']];
+let view = 'assigned', meta = {categories: [], agents: []}, openId = null;
+
+const ask = (label) => { const v = window.prompt(label); return v && v.trim() ? v.trim() : null; };
+const ts = (s) => (s || '').slice(0, 16).replace('T', ' ');
+const btn = (label, fn, cls = 'secondary') => el('button', {class: cls, onclick: fn}, label);
+async function act(fn) {
+  try { await fn(); await refresh(); } catch (err) { alert(err.message); }
+}
+async function refresh() { await loadQueue(); if (openId) await openTicket(openId); }
+
+function renderTabs() {
+  const tabs = document.getElementById('tabs');
+  tabs.replaceChildren(...VIEWS.map(([key, label]) =>
+    el('button', {class: key === view ? 'active' : 'secondary', onclick: () => { view = key; renderTabs(); loadQueue(); }}, label)));
+  if (ME.role === 'agent') {
+    tabs.append(btn('I am ' + ME.availability + ' (click to toggle)', async () => {
+      const next = ME.availability === 'available' ? 'away' : 'available';
+      await api('/api/auth/availability', {method: 'PATCH', body: {availability: next}});
+      ME.availability = next; renderTabs();
+    }));
+  } else {
+    tabs.append(btn('Workload', showWorkload), el('a', {href: '/admin'}, ' Analytics'));
+  }
+}
+
+async function loadQueue() {
+  const rows = await api('/api/agent/tickets?view=' + view);
+  document.getElementById('qtitle').textContent = rows.length + ' ticket(s)';
+  document.getElementById('queue').replaceChildren(...rows.map(t =>
+    el('tr', {class: 'row', onclick: () => openTicket(t.ticket_id)},
+      el('td', {}, el('span', {class: 'badge ' + t.priority}, t.priority || '-')),
+      el('td', {}, t.ticket_id), el('td', {}, t.subject.slice(0, 40)),
+      el('td', {class: 'muted'}, (t.needs_manual_review ? 'review ' : '') + (t.possible_duplicate ? 'dup?' : '')))));
+}
+
+async function showWorkload() {
+  const w = await api('/api/supervisor/workload');
+  document.getElementById('detail').replaceChildren(el('h3', {}, 'Agent workload'),
+    el('table', {}, ...w.agents.map(a => el('tr', {}, el('td', {}, a.name), el('td', {}, a.departments.join(', ')),
+      el('td', {}, a.availability), el('td', {}, a.active_tickets + ' / ' + a.max_workload)))),
+    el('p', {class: 'muted'}, 'Unassigned: ' + JSON.stringify(w.unassigned_by_department)));
+}
+
+async function openTicket(id) {
+  openId = id;
+  const t = await api('/api/tickets/' + encodeURIComponent(id));
+  const fc = t.final_classification || {}, ai = t.ai_analysis || {};
+  const canWork = ME.role === 'supervisor' || t.assigned_agent_id === ME.id;
+  const url = '/api/tickets/' + encodeURIComponent(id);
+  const send = (tail, method, body) => act(() => api(url + tail, {method, body}));
+  const setStatus = (status, extra = {}) => send('/status', 'PATCH', {status, ...extra});
+
+  const actions = [];
+  if (canWork) {
+    if (t.status === 'assigned') actions.push(btn('Start work', () => setStatus('in_progress'), ''));
+    if (t.status === 'pending_customer') actions.push(btn('Resume work', () => setStatus('in_progress')));
+    if (t.status === 'in_progress') actions.push(btn('Resolve', () => { const s = ask('Resolution summary (min 10 characters)'); if (s) setStatus('resolved', {resolution_summary: s}); }, ''));
+    if (t.status === 'resolved') { actions.push(btn('Close', () => setStatus('closed'))); actions.push(btn('Reopen', () => setStatus('in_progress'))); }
+    if (t.status === 'escalated' && ME.role === 'supervisor') actions.push(btn('Release escalation', () => setStatus('in_progress')));
+    if (!['resolved', 'closed', 'escalated'].includes(t.status)) actions.push(btn('Escalate', () => { const r = ask('Reason for escalation'); if (r) setStatus('escalated', {reason: r}); }));
+    if (t.classification_review === null) actions.push(btn('Confirm classification', () => send('/classification', 'PATCH', {category: fc.category, reason: 'Confirmed by agent'})));
+    actions.push(btn('Change category', () => {
+      const c = ask('Category: ' + meta.categories.join(' | ')); const r = c && ask('Reason');
+      if (r) send('/classification', 'PATCH', {category: c, reason: r});
+    }));
+    actions.push(btn('Change priority', () => {
+      const p = ask('Priority: low | medium | high' + (ME.role === 'supervisor' ? ' | urgent' : '')); const r = p && ask('Reason');
+      if (r) send('/priority', 'PATCH', {priority: p, reason: r});
+    }));
+  }
+  if (ME.role === 'supervisor') {
+    const pick = el('select', {}, el('option', {value: ''}, 'Auto-choose agent'),
+      ...meta.agents.filter(a => a.departments.includes(fc.department)).map(a => el('option', {value: a.id}, a.name)));
+    actions.push(pick, btn('Assign', () => {
+      const r = ask('Reason for assignment'); if (!r) return;
+      const body = {reason: r}; if (pick.value) body.agent_id = pick.value;
+      send('/assign', 'POST', body);
+    }));
+  }
+
+  const noteBox = el('textarea', {rows: 2, placeholder: 'Internal note (staff only)'});
+  const replyBox = el('textarea', {rows: 3, placeholder: 'Reply to the customer'});
+  const infoBox = el('input', {type: 'checkbox'});
+  const duplicates = (t.possible_duplicates || []).map(d => el('p', {},
+    'Possible duplicate: ' + d.ticket_id + ' (score ' + d.score + ') ',
+    ...(canWork ? [btn('Link', () => send('/duplicates', 'POST', {action: 'link', other_ticket_id: d.ticket_id})),
+                   btn('Keep separate', () => send('/duplicates', 'POST', {action: 'dismiss', other_ticket_id: d.ticket_id}))] : [])));
+
+  document.getElementById('detail').replaceChildren(
+    el('h2', {}, t.ticket_id + ' - ' + t.subject),
+    el('p', {class: 'muted'}, 'Customer: ' + (t.customer ? t.customer.name + ' (' + t.customer.email + ')' : '-') + ' | Status: ' + t.status),
+    el('p', {}, t.description),
+    el('div', {class: 'card'}, el('strong', {}, 'AI recommendation (unverified)'),
+      el('p', {}, ai.status === 'ok' ? ai.short_summary : 'AI analysis failed: ' + (ai.error || 'not available')),
+      ai.status === 'ok' ? el('p', {class: 'muted'}, 'Suggested: ' + ai.category + ' / ' + ai.suggested_priority + ' | model confidence ' + ai.confidence + ' (a signal, not measured accuracy)') : ''),
+    el('div', {class: 'card'}, el('strong', {}, 'Final decision'),
+      el('p', {}, fc.category + ' | ' + fc.priority + ' | ' + fc.department),
+      el('p', {class: 'muted'}, 'Source: ' + fc.decision_source + '. ' + (fc.reason || '')),
+      t.needs_manual_review ? el('p', {class: 'error'}, 'Needs manual review: check the category.') : ''),
+    ...duplicates,
+    el('div', {}, ...actions),
+    el('h3', {}, 'Conversation with customer'),
+    ...t.replies.map(r => el('p', {}, el('strong', {}, r.author_name + ': '), r.body)),
+    canWork ? el('div', {}, replyBox, el('label', {}, infoBox, ' Request more information (waits for the customer)'),
+      btn('Send reply', () => send('/reply', 'POST', {body: replyBox.value, request_info: infoBox.checked}), '')) : '',
+    el('h3', {}, 'Internal notes (staff only)'),
+    ...t.notes.map(n => el('p', {}, el('strong', {}, n.author_name + ': '), n.body)),
+    canWork ? el('div', {}, noteBox, btn('Add note', () => send('/notes', 'POST', {body: noteBox.value}))) : '',
+    el('h3', {}, 'History'),
+    el('ul', {class: 'muted'}, ...t.history.map(h => el('li', {}, ts(h.created_at) + '  ' + h.type + '  (' + h.actor.role + ')'))));
+}
+
+(async function init() {
+  meta = await api('/api/agent/meta');
+  renderTabs();
+  await loadQueue();
+})();
+</script>
+{% endblock %}
