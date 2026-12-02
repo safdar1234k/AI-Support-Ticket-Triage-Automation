@@ -1,132 +1,154 @@
 {% extends 'base.html' %}
 {% block content %}
+<div class='page-head'>
+  <div><h1>{{ 'Supervisor workspace' if user.role == 'supervisor' else 'My workspace' }}</h1><p id='sub' class='muted'></p></div>
+  <div id='headtools'></div>
+</div>
 <div class='tabs' id='tabs'></div>
 <div class='grid'>
-  <section class='card'><h3 id='qtitle'></h3><table id='queue'></table></section>
-  <section class='card' id='detail'><p class='muted'>Select a ticket.</p></section>
+  <section class='card'>
+    <div class='toolbar'>
+      <input id='q' placeholder='Search subject, ID, category...' style='flex:1'>
+      <select id='fp'><option value=''>Any priority</option><option>urgent</option><option>high</option><option>medium</option><option>low</option></select>
+    </div>
+    <div class='table-wrap'><table><thead><tr><th>Priority</th><th>Ticket</th><th>Status</th><th>Age</th></tr></thead><tbody id='queue'></tbody></table></div>
+    <p id='empty' class='empty' hidden>Nothing here. Enjoy the quiet.</p>
+  </section>
+  <section class='card' id='detail'><p class='empty'>Select a ticket to start working.</p></section>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
 const ME = {{ user|tojson }};
-const VIEWS = [['assigned', 'Assigned'], ['unassigned', 'Unassigned'], ['high', 'High'], ['urgent', 'Urgent'],
-               ['pending', 'Pending'], ['resolved', 'Resolved'], ['review', 'Needs review']];
-let view = 'assigned', meta = {categories: [], agents: []}, openId = null;
+const VIEWS = [['assigned', 'Assigned'], ['unassigned', 'Unassigned'], ['urgent', 'Urgent'], ['high', 'High'],
+               ['pending', 'Waiting on customer'], ['review', 'Needs review'], ['resolved', 'Resolved']];
+const PRIORITIES = ['low', 'medium', 'high', 'urgent'];
+let view = 'assigned', meta = {categories: [], agents: []}, openId = null, rows = [];
 
-const ask = (label) => { const v = window.prompt(label); return v && v.trim() ? v.trim() : null; };
-const ts = (s) => (s || '').slice(0, 16).replace('T', ' ');
-const btn = (label, fn, cls = 'secondary') => el('button', {class: cls, onclick: fn}, label);
-async function act(fn) {
-  try { await fn(); await refresh(); } catch (err) { alert(err.message); }
+async function act(fn, okMessage) {
+  try { await fn(); if (okMessage) toast(okMessage, 'success'); await refresh(); } catch (err) { toast(err.message, 'error'); }
 }
 async function refresh() { await loadQueue(); if (openId) await openTicket(openId); }
+const btn = (text, fn, cls = 'secondary') => el('button', {class: cls + ' sm', onclick: fn}, text);
 
 function renderTabs() {
-  const tabs = document.getElementById('tabs');
-  tabs.replaceChildren(...VIEWS.map(([key, label]) =>
-    el('button', {class: key === view ? 'active' : 'secondary', onclick: () => { view = key; renderTabs(); loadQueue(); }}, label)));
+  document.getElementById('tabs').replaceChildren(...VIEWS.map(([key, text]) =>
+    el('button', {class: key === view ? 'active' : '', onclick: () => { view = key; openId = null; renderTabs(); loadQueue(); }}, text)));
+  const tools = document.getElementById('headtools');
   if (ME.role === 'agent') {
-    tabs.append(btn('I am ' + ME.availability + ' (click to toggle)', async () => {
-      const next = ME.availability === 'available' ? 'away' : 'available';
-      await api('/api/auth/availability', {method: 'PATCH', body: {availability: next}});
-      ME.availability = next; renderTabs();
-    }));
+    const away = ME.availability !== 'available';
+    tools.replaceChildren(el('button', {class: away ? 'secondary' : '', onclick: async () => {
+      const next = away ? 'available' : 'away';
+      try { await api('/api/auth/availability', {method: 'PATCH', body: {availability: next}}); ME.availability = next;
+        toast('You are now ' + next + '.', 'success'); renderTabs(); } catch (err) { toast(err.message, 'error'); }
+    }}, away ? 'You are away - go available' : 'You are available - set away'));
   } else {
-    tabs.append(btn('Workload', showWorkload), el('a', {href: '/admin'}, ' Analytics'));
+    tools.replaceChildren(el('a', {class: 'btn', href: '/admin'}, 'Open dashboard'));
   }
 }
 
-async function loadQueue() {
-  const rows = await api('/api/agent/tickets?view=' + view);
-  document.getElementById('qtitle').textContent = rows.length + ' ticket(s)';
-  document.getElementById('queue').replaceChildren(...rows.map(t =>
-    el('tr', {class: 'row', onclick: () => openTicket(t.ticket_id)},
-      el('td', {}, el('span', {class: 'badge ' + t.priority}, t.priority || '-')),
-      el('td', {}, t.ticket_id), el('td', {}, t.subject.slice(0, 40)),
-      el('td', {class: 'muted'}, (t.needs_manual_review ? 'review ' : '') + (t.possible_duplicate ? 'dup?' : '')))));
+function renderQueue() {
+  const q = document.getElementById('q').value.toLowerCase(), p = document.getElementById('fp').value;
+  const shown = rows.filter(t => (!p || t.priority === p) && (!q || [t.ticket_id, t.subject, t.category, t.department].join(' ').toLowerCase().includes(q)));
+  document.getElementById('empty').hidden = shown.length > 0;
+  document.getElementById('sub').textContent = shown.length + ' ticket(s) in ' + VIEWS.find(v => v[0] === view)[1].toLowerCase() + (rows.length >= 200 ? ' (showing the first 200)' : '');
+  document.getElementById('queue').replaceChildren(...shown.map(t =>
+    el('tr', {class: 'row' + (t.ticket_id === openId ? ' selected' : ''), onclick: () => openTicket(t.ticket_id)},
+      el('td', {}, prioBadge(t.priority)),
+      el('td', {}, el('strong', {}, t.subject.length > 46 ? t.subject.slice(0, 46) + '...' : t.subject), el('br'),
+        el('span', {class: 'muted'}, t.ticket_id + ' | ' + label(t.category) + (t.needs_manual_review ? ' | review' : '') + (t.possible_duplicate ? ' | possible duplicate' : ''))),
+      el('td', {}, statusBadge(t.status)), el('td', {class: 'muted'}, ago(t.created_at)))));
 }
+async function loadQueue() { rows = await api('/api/agent/tickets?view=' + view); renderQueue(); }
 
-async function showWorkload() {
-  const w = await api('/api/supervisor/workload');
-  document.getElementById('detail').replaceChildren(el('h3', {}, 'Agent workload'),
-    el('table', {}, ...w.agents.map(a => el('tr', {}, el('td', {}, a.name), el('td', {}, a.departments.join(', ')),
-      el('td', {}, a.availability), el('td', {}, a.active_tickets + ' / ' + a.max_workload)))),
-    el('p', {class: 'muted'}, 'Unassigned: ' + JSON.stringify(w.unassigned_by_department)));
-}
+function bubble(cls, who, body) { return el('div', {class: 'bubble ' + cls}, el('div', {class: 'who'}, who), body); }
 
 async function openTicket(id) {
-  openId = id;
+  openId = id; renderQueue();
   const t = await api('/api/tickets/' + encodeURIComponent(id));
   const fc = t.final_classification || {}, ai = t.ai_analysis || {};
   const canWork = ME.role === 'supervisor' || t.assigned_agent_id === ME.id;
   const url = '/api/tickets/' + encodeURIComponent(id);
-  const send = (tail, method, body) => act(() => api(url + tail, {method, body}));
-  const setStatus = (status, extra = {}) => send('/status', 'PATCH', {status, ...extra});
+  const send = (tail, method, body, msg) => act(() => api(url + tail, {method, body}), msg);
+  const setStatus = (status, extra = {}, msg) => send('/status', 'PATCH', {status, ...extra}, msg);
 
   const actions = [];
   if (canWork) {
-    if (t.status === 'assigned') actions.push(btn('Start work', () => setStatus('in_progress'), ''));
+    if (t.status === 'assigned') actions.push(btn('Start work', () => setStatus('in_progress', {}, 'Work started.'), ''));
     if (t.status === 'pending_customer') actions.push(btn('Resume work', () => setStatus('in_progress')));
-    if (t.status === 'in_progress') actions.push(btn('Resolve', () => { const s = ask('Resolution summary (min 10 characters)'); if (s) setStatus('resolved', {resolution_summary: s}); }, ''));
-    if (t.status === 'resolved') { actions.push(btn('Close', () => setStatus('closed'))); actions.push(btn('Reopen', () => setStatus('in_progress'))); }
+    if (t.status === 'in_progress') actions.push(btn('Resolve', async () => {
+      const r = await formDialog({title: 'Resolve ticket', intro: 'The customer will see this summary.', submitLabel: 'Resolve',
+        fields: [{name: 'summary', label: 'Resolution summary', type: 'textarea', required: true, minlength: 10}]});
+      if (r) setStatus('resolved', {resolution_summary: r.summary}, 'Ticket resolved.'); }, ''));
+    if (t.status === 'resolved') { actions.push(btn('Close', () => setStatus('closed', {}, 'Ticket closed.'))); actions.push(btn('Reopen', () => setStatus('in_progress'))); }
     if (t.status === 'escalated' && ME.role === 'supervisor') actions.push(btn('Release escalation', () => setStatus('in_progress')));
-    if (!['resolved', 'closed', 'escalated'].includes(t.status)) actions.push(btn('Escalate', () => { const r = ask('Reason for escalation'); if (r) setStatus('escalated', {reason: r}); }));
-    if (t.classification_review === null) actions.push(btn('Confirm classification', () => send('/classification', 'PATCH', {category: fc.category, reason: 'Confirmed by agent'})));
-    actions.push(btn('Change category', () => {
-      const c = ask('Category: ' + meta.categories.join(' | ')); const r = c && ask('Reason');
-      if (r) send('/classification', 'PATCH', {category: c, reason: r});
-    }));
-    actions.push(btn('Change priority', () => {
-      const p = ask('Priority: low | medium | high' + (ME.role === 'supervisor' ? ' | urgent' : '')); const r = p && ask('Reason');
-      if (r) send('/priority', 'PATCH', {priority: p, reason: r});
-    }));
+    if (!['resolved', 'closed', 'escalated'].includes(t.status)) actions.push(btn('Escalate', async () => {
+      const r = await formDialog({title: 'Escalate ticket', submitLabel: 'Escalate', danger: true, fields: [{name: 'reason', label: 'Reason for escalation', type: 'textarea', required: true}]});
+      if (r) setStatus('escalated', {reason: r.reason}, 'Ticket escalated.'); }, 'danger'));
+    if (t.classification_review === null) actions.push(btn('Confirm category', () => send('/classification', 'PATCH', {category: fc.category, reason: 'Confirmed by agent'}, 'Classification confirmed.')));
+    actions.push(btn('Change category', async () => {
+      const r = await formDialog({title: 'Change category', submitLabel: 'Apply', fields: [
+        {name: 'category', label: 'New category', type: 'select', options: meta.categories, value: fc.category},
+        {name: 'reason', label: 'Reason', type: 'textarea', required: true}]});
+      if (r) send('/classification', 'PATCH', r, 'Category updated.'); }));
+    actions.push(btn('Change priority', async () => {
+      const r = await formDialog({title: 'Change priority', submitLabel: 'Apply', fields: [
+        {name: 'priority', label: 'Priority', type: 'select', options: ME.role === 'supervisor' ? PRIORITIES : PRIORITIES.filter(p => p !== 'urgent'), value: fc.priority},
+        {name: 'reason', label: 'Reason', type: 'textarea', required: true}]});
+      if (r) send('/priority', 'PATCH', r, 'Priority updated.'); }));
   }
-  if (ME.role === 'supervisor') {
-    const pick = el('select', {}, el('option', {value: ''}, 'Auto-choose agent'),
-      ...meta.agents.filter(a => a.departments.includes(fc.department)).map(a => el('option', {value: a.id}, a.name)));
-    actions.push(pick, btn('Assign', () => {
-      const r = ask('Reason for assignment'); if (!r) return;
-      const body = {reason: r}; if (pick.value) body.agent_id = pick.value;
-      send('/assign', 'POST', body);
-    }));
+  if (ME.role === 'supervisor' && !['resolved', 'closed'].includes(t.status)) {
+    actions.push(btn('Assign / reassign', async () => {
+      const agents = meta.agents.filter(a => (a.departments || []).includes(fc.department));
+      const r = await formDialog({title: 'Assign ticket', intro: 'Department: ' + (fc.department || '-'), submitLabel: 'Assign', fields: [
+        {name: 'agent_id', label: 'Agent', type: 'select', options: [{value: '', label: 'Auto-choose lowest workload'}, ...agents.map(a => ({value: a.id, label: a.name}))]},
+        {name: 'reason', label: 'Reason', type: 'text', required: true, value: 'Supervisor assignment'}]});
+      if (!r) return;
+      const body = {reason: r.reason}; if (r.agent_id) body.agent_id = r.agent_id;
+      send('/assign', 'POST', body, 'Ticket assigned.'); }, ''));
   }
 
-  const noteBox = el('textarea', {rows: 2, placeholder: 'Internal note (staff only)'});
-  const replyBox = el('textarea', {rows: 3, placeholder: 'Reply to the customer'});
+  const replyBox = el('textarea', {rows: 3, placeholder: 'Reply to the customer', maxlength: '4000'});
   const infoBox = el('input', {type: 'checkbox'});
-  const duplicates = (t.possible_duplicates || []).map(d => el('p', {},
-    'Possible duplicate: ' + d.ticket_id + ' (score ' + d.score + ') ',
-    ...(canWork ? [btn('Link', () => send('/duplicates', 'POST', {action: 'link', other_ticket_id: d.ticket_id})),
-                   btn('Keep separate', () => send('/duplicates', 'POST', {action: 'dismiss', other_ticket_id: d.ticket_id}))] : [])));
+  const noteBox = el('textarea', {rows: 2, placeholder: 'Internal note (staff only)', maxlength: '4000'});
+  const duplicates = (t.possible_duplicates || []).map(d => el('div', {class: 'card flat'},
+    el('strong', {}, 'Possible duplicate: '), d.ticket_id + ' (similarity ' + Math.round(d.score * 100) + '%) ',
+    ...(canWork ? [btn('Link', () => send('/duplicates', 'POST', {action: 'link', other_ticket_id: d.ticket_id}, 'Linked.')),
+                   btn('Keep separate', () => send('/duplicates', 'POST', {action: 'dismiss', other_ticket_id: d.ticket_id}, 'Kept separate.'))] : [])));
 
   document.getElementById('detail').replaceChildren(
-    el('h2', {}, t.ticket_id + ' - ' + t.subject),
-    el('p', {class: 'muted'}, 'Customer: ' + (t.customer ? t.customer.name + ' (' + t.customer.email + ')' : '-') + ' | Status: ' + t.status),
-    el('p', {}, t.description),
-    el('div', {class: 'card'}, el('strong', {}, 'AI recommendation (unverified)'),
-      el('p', {}, ai.status === 'ok' ? ai.short_summary : 'AI analysis failed: ' + (ai.error || 'not available')),
-      ai.status === 'ok' ? el('p', {class: 'muted'}, 'Suggested: ' + ai.category + ' / ' + ai.suggested_priority + ' | model confidence ' + ai.confidence + ' (a signal, not measured accuracy)') : ''),
-    el('div', {class: 'card'}, el('strong', {}, 'Final decision'),
-      el('p', {}, fc.category + ' | ' + fc.priority + ' | ' + fc.department),
-      el('p', {class: 'muted'}, 'Source: ' + fc.decision_source + '. ' + (fc.reason || '')),
-      t.needs_manual_review ? el('p', {class: 'error'}, 'Needs manual review: check the category.') : ''),
+    el('div', {class: 'toolbar'}, el('h2', {style: 'margin:0'}, t.subject), statusBadge(t.status), prioBadge(fc.priority)),
+    el('p', {class: 'muted'}, t.ticket_id + ' | ' + (t.customer ? t.customer.name + ' (' + t.customer.email + ')' : '-') + ' | opened ' + fmtDate(t.created_at)),
+    el('div', {class: 'toolbar'}, ...actions),
+    el('div', {class: 'bubble', style: 'max-width:100%'}, el('div', {class: 'who'}, 'Customer request'), t.description),
+    el('div', {class: 'grid even', style: 'margin-top:.8rem'},
+      el('div', {class: 'card flat'}, el('strong', {}, 'AI recommendation (unverified)'),
+        el('p', {}, ai.status === 'ok' ? ai.short_summary : 'AI analysis unavailable: ' + (ai.error || 'not available')),
+        ai.status === 'ok' ? el('p', {class: 'muted'}, 'Suggested ' + ai.category + ' / ' + ai.suggested_priority + ' | model confidence ' + ai.confidence + ' (a signal, not measured accuracy)') : ''),
+      el('div', {class: 'card flat'}, el('strong', {}, 'Final decision'),
+        el('p', {}, el('span', {class: 'badge'}, label(fc.category)), el('span', {class: 'badge'}, fc.department || '-')),
+        el('p', {class: 'muted'}, 'Source: ' + label(fc.decision_source) + '. ' + (fc.reason || '')),
+        t.needs_manual_review ? el('p', {class: 'error'}, 'Needs manual review: please check the category.') : '')),
     ...duplicates,
-    el('div', {}, ...actions),
-    el('h3', {}, 'Conversation with customer'),
-    ...t.replies.map(r => el('p', {}, el('strong', {}, r.author_name + ': '), r.body)),
-    canWork ? el('div', {}, replyBox, el('label', {}, infoBox, ' Request more information (waits for the customer)'),
-      btn('Send reply', () => send('/reply', 'POST', {body: replyBox.value, request_info: infoBox.checked}), '')) : '',
-    el('h3', {}, 'Internal notes (staff only)'),
-    ...t.notes.map(n => el('p', {}, el('strong', {}, n.author_name + ': '), n.body)),
-    canWork ? el('div', {}, noteBox, btn('Add note', () => send('/notes', 'POST', {body: noteBox.value}))) : '',
-    el('h3', {}, 'History'),
-    el('ul', {class: 'muted'}, ...t.history.map(h => el('li', {}, ts(h.created_at) + '  ' + h.type + '  (' + h.actor.role + ')'))));
+    el('h3', {style: 'margin-top:1rem'}, 'Conversation'),
+    el('div', {class: 'thread'}, ...t.replies.map(r => bubble(r.author_role === 'customer' ? '' : 'mine',
+      r.author_name + (r.kind === 'info_request' ? ' (asked for information)' : '') + ' - ' + ago(r.created_at), r.body))),
+    canWork ? el('div', {}, replyBox, el('label', {class: 'muted'}, infoBox, 'Request more information (waits for the customer)'),
+      btn('Send reply', () => { if (!replyBox.value.trim()) return toast('Write a reply first.', 'error');
+        send('/reply', 'POST', {body: replyBox.value, request_info: infoBox.checked}, 'Reply sent.'); }, '')) : '',
+    el('h3', {style: 'margin-top:1rem'}, 'Internal notes'),
+    el('div', {class: 'thread'}, ...t.notes.map(n => bubble('note', n.author_name + ' - ' + ago(n.created_at), n.body))),
+    canWork ? el('div', {}, noteBox, btn('Add note', () => { if (!noteBox.value.trim()) return toast('Write a note first.', 'error');
+      send('/notes', 'POST', {body: noteBox.value}, 'Note added.'); })) : '',
+    el('h3', {style: 'margin-top:1rem'}, 'History'),
+    el('ul', {class: 'timeline'}, ...t.history.map(h => el('li', {}, fmtDate(h.created_at) + ' - ' + label(h.type) + ' (' + h.actor.role + ')'))));
 }
-
+document.getElementById('q').addEventListener('input', renderQueue);
+document.getElementById('fp').addEventListener('change', renderQueue);
 (async function init() {
   meta = await api('/api/agent/meta');
-  renderTabs();
-  await loadQueue();
+  renderTabs(); await loadQueue();
+  setInterval(() => { loadQueue().catch(() => {}); }, 30000);
 })();
 </script>
 {% endblock %}
