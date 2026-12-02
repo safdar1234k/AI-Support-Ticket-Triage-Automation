@@ -1,0 +1,65 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class='card'><h2>Analytics (last 30 days)</h2><div id='analytics'></div></section>
+<section class='card'><h2>Operational context</h2>
+  <label><input type='checkbox' id='outage'> Verified outage in progress</label>
+  <label>Affected categories (comma separated) <input id='cats'></label>
+  <button id='saveops'>Save</button> <span id='opsmsg' class='muted'></span></section>
+<section class='card' id='users-card' hidden><h2>Users</h2>
+  <form id='newuser'>
+    <label>Name <input name='name' required></label><label>Email <input name='email' type='email' required></label>
+    <label>Password (min 10) <input name='password' type='password' required minlength='10'></label>
+    <label>Role <select name='role'><option>customer</option><option>agent</option><option>supervisor</option><option>admin</option></select></label>
+    <label>Departments (comma separated, agents) <input name='departments'></label>
+    <button type='submit'>Create user</button> <span id='usermsg' class='error'></span>
+  </form>
+  <table id='users'></table></section>
+{% endblock %}
+{% block scripts %}
+<script>
+const ME = {{ user|tojson }};
+function render(value) {
+  if (value === null || value === undefined) return document.createTextNode('-');
+  if (typeof value !== 'object') return document.createTextNode(String(value));
+  return el('table', {}, ...Object.entries(value).map(([k, v]) => el('tr', {}, el('th', {}, k), el('td', {}, render(v)))));
+}
+const split = (s) => s.split(',').map(x => x.trim()).filter(Boolean);
+
+async function loadAnalytics() { document.getElementById('analytics').replaceChildren(render(await api('/api/admin/analytics'))); }
+
+async function loadOps() {
+  const c = await api('/api/admin/operational-context');
+  document.getElementById('outage').checked = c.verified_outage;
+  document.getElementById('cats').value = c.outage_categories.join(', ');
+}
+document.getElementById('saveops').addEventListener('click', async () => {
+  const msg = document.getElementById('opsmsg');
+  try {
+    await api('/api/admin/operational-context', {method: 'PUT', body: {verified_outage: document.getElementById('outage').checked, outage_categories: split(document.getElementById('cats').value)}});
+    msg.textContent = 'Saved';
+  } catch (err) { msg.textContent = err.message; }
+});
+
+async function loadUsers() {
+  const users = await api('/api/admin/users');
+  document.getElementById('users').replaceChildren(...users.map(u => el('tr', {},
+    el('td', {}, u.name), el('td', {}, u.email), el('td', {}, u.role), el('td', {}, u.departments.join(', ')),
+    el('td', {}, u.active ? 'active' : 'disabled'),
+    el('td', {}, el('button', {class: 'secondary', onclick: async () => {
+      try { await api('/api/admin/users/' + u.id, {method: 'PATCH', body: {active: !u.active}}); loadUsers(); } catch (err) { alert(err.message); }
+    }}, u.active ? 'Disable' : 'Enable')))));
+}
+document.getElementById('newuser').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = document.getElementById('usermsg');
+  try {
+    await api('/api/admin/users', {method: 'POST', body: {name: f.name.value, email: f.email.value, password: f.password.value,
+      role: f.role.value, departments: split(f.departments.value)}});
+    f.reset(); msg.textContent = ''; loadUsers();
+  } catch (err) { msg.textContent = err.message; }
+});
+
+loadAnalytics(); loadOps();
+if (ME.role === 'admin') { document.getElementById('users-card').hidden = false; loadUsers(); }
+</script>
+{% endblock %}
