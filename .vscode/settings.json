@@ -1,7 +1,0 @@
-{
-    "editor.formatOnPaste": true,
-    "editor.formatOnSave": true,
-    "editor.experimentalGpuAcceleration": "off",
-    "editor.hover.delay": 800,
-    "files.autoSaveWhenNoErrors": true
-}
