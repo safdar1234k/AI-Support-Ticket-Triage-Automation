@@ -66,9 +66,9 @@ button.sm{padding:.25rem .6rem;font-size:.82rem}
 .badge.medium{background:var(--surface-2)}
 .badge.high{background:var(--warn-bg);color:var(--warn);border-color:transparent}
 .badge.urgent{background:var(--bad-bg);color:var(--bad);border-color:transparent}
-.badge.s-open,.badge.s-assigned{background:var(--info-bg);color:var(--info);border-color:transparent}
+.badge.s-received,.badge.s-open,.badge.s-assigned{background:var(--info-bg);color:var(--info);border-color:transparent}
 .badge.s-in_progress{background:var(--brand-50);color:var(--brand);border-color:transparent}
-.badge.s-pending_customer{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+.badge.s-waiting_for_you,.badge.s-pending_customer{background:var(--warn-bg);color:var(--warn);border-color:transparent}
 .badge.s-resolved,.badge.s-closed{background:var(--ok-bg);color:var(--ok);border-color:transparent}
 .badge.s-escalated{background:var(--bad-bg);color:var(--bad);border-color:transparent}
 
