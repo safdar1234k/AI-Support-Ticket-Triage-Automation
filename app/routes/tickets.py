@@ -63,7 +63,7 @@ def assign(user, ticket_id):
 
 
 @bp.get('/supervisor/workload')
-@require_role('supervisor')
+@require_role('supervisor', 'admin')
 def workload(user):
     db = get_db()
     return ok({'agents': routing.workload_report(db), 'unassigned_by_department': routing.unassigned_by_department(db)})
