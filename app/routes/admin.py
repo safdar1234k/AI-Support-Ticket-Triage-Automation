@@ -42,6 +42,14 @@ def analytics(user):
     return ok(analytics_service.build_report(get_db(), start, end))
 
 
+@bp.get('/departments')
+@require_role('admin', 'supervisor')
+def list_departments(user):
+    db = get_db()
+    return ok({'departments': sorted(d['name'] for d in db.departments.find({'active': True})),
+               'categories': sorted(load_categories(db))})
+
+
 @bp.get('/users')
 @require_role('admin')
 def list_users(user):

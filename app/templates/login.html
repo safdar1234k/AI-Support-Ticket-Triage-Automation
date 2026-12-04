@@ -1,26 +1,35 @@
 {% extends 'base.html' %}
 {% block content %}
-<section class='card narrow'>
-  <h1>Sign in</h1>
+<section class='card narrow' style='padding:1.8rem'>
+  <div style='text-align:center;margin-bottom:1rem'>
+    <div class='avatar' style='width:52px;height:52px;margin:0 auto .6rem;font-size:1.5rem;border-radius:14px'>&#127915;</div>
+    <h1>Welcome back</h1>
+    <p class='muted'>Sign in to the support triage platform.</p>
+  </div>
   <form id='f'>
-    <label>Email <input name='email' type='email' required autocomplete='username'></label>
-    <label>Password <input name='password' type='password' required autocomplete='current-password'></label>
-    <button type='submit'>Sign in</button>
+    <label>Email <input name='email' type='email' required autocomplete='username' autofocus placeholder='you@company.com'></label>
+    <label>Password
+      <input name='password' type='password' required autocomplete='current-password' placeholder='Your password'>
+    </label>
+    <label class='muted'><input type='checkbox' id='show'> Show password</label>
+    <button type='submit' id='go' style='width:100%;justify-content:center'>Sign in</button>
   </form>
-  <p id='msg' class='error'></p>
+  <p id='msg' class='error' role='alert' style='margin-top:.8rem'></p>
 </section>
 {% endblock %}
 {% block scripts %}
 <script>
+const pw = document.querySelector('input[name=password]');
+document.getElementById('show').addEventListener('change', (e) => { pw.type = e.target.checked ? 'text' : 'password'; });
 document.getElementById('f').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const msg = document.getElementById('msg');
-  msg.textContent = '';
+  const msg = document.getElementById('msg'), go = document.getElementById('go');
+  msg.textContent = ''; go.disabled = true; go.textContent = 'Signing in...';
   try {
     const data = await api('/api/auth/login', {method: 'POST', body: {email: e.target.email.value, password: e.target.password.value}});
     window.location = data.home;
   } catch (err) {
-    msg.textContent = err.message;
+    msg.textContent = err.message; go.disabled = false; go.textContent = 'Sign in';
   }
 });
 </script>

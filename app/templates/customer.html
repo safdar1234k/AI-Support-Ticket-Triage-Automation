@@ -1,75 +1,101 @@
 {% extends 'base.html' %}
 {% block content %}
-<section class='card'>
-  <h2>New ticket</h2>
-  <form id='new'>
-    <label>Subject <input name='subject' required minlength='5' maxlength='150'></label>
-    <label>Describe the problem <textarea name='description' rows='5' required minlength='10' maxlength='4000'></textarea></label>
-    <button type='submit'>Submit ticket</button> <span id='msg' class='muted'></span>
-  </form>
-</section>
-<section class='card'>
-  <h2>My tickets</h2>
-  <table><thead><tr><th>ID</th><th>Subject</th><th>Status</th><th>Created</th></tr></thead><tbody id='list'></tbody></table>
-</section>
-<section class='card' id='detail' hidden></section>
+<div class='page-head'><div><h1>Hi {{ user.name.split()[0] }}, how can we help?</h1><p>Submit a request and track every update in one place.</p></div></div>
+<div class='grid'>
+  <div>
+    <section class='card'>
+      <h2>New ticket</h2>
+      <form id='new'>
+        <label>Subject <input name='subject' required minlength='5' maxlength='150' placeholder='Short summary of the problem'></label>
+        <label>Describe the problem <textarea name='description' rows='6' required minlength='10' maxlength='4000' placeholder='What happened? What did you expect? Include order numbers or error messages.'></textarea>
+          <span class='muted' id='count'>0 / 4000</span></label>
+        <button type='submit' id='submit'>Submit ticket</button> <span id='msg' class='muted'></span>
+      </form>
+    </section>
+    <section class='card'>
+      <h2>My tickets</h2>
+      <div class='toolbar'>
+        <input id='q' placeholder='Search my tickets...'>
+        <select id='sf'><option value=''>All statuses</option></select>
+      </div>
+      <div class='table-wrap'><table><thead><tr><th>ID</th><th>Subject</th><th>Status</th><th>Updated</th></tr></thead><tbody id='list'></tbody></table></div>
+      <p id='none' class='empty' hidden>No tickets found.</p>
+    </section>
+  </div>
+  <section class='card' id='detail'><p class='empty'>Select a ticket to see its progress and conversation.</p></section>
+</div>
 {% endblock %}
 {% block scripts %}
 <script>
-function newKey() {
-  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
-  return String(Date.now()) + '-' + Math.random().toString(16).slice(2);
-}
+const ME = {{ user|tojson }};
+const FLOW = [['received', 'Received'], ['in_progress', 'In progress'], ['resolved', 'Resolved'], ['closed', 'Closed']];
+let rows = [], currentId = null;
+const newKey = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(16).slice(2);
 let idempotencyKey = newKey();   // one key per attempt: a retry reuses it, a brand-new ticket gets a new one
 
+function renderList() {
+  const q = document.getElementById('q').value.toLowerCase(), sf = document.getElementById('sf').value;
+  const shown = rows.filter(t => (!sf || t.status === sf) && (!q || (t.subject + t.ticket_id).toLowerCase().includes(q)));
+  document.getElementById('none').hidden = shown.length > 0;
+  document.getElementById('list').replaceChildren(...shown.map(t =>
+    el('tr', {class: 'row' + (t.ticket_id === currentId ? ' selected' : ''), onclick: () => openTicket(t.ticket_id)},
+      el('td', {}, t.ticket_id), el('td', {}, t.subject), el('td', {}, statusBadge(t.status)), el('td', {class: 'muted'}, ago(t.updated_at || t.created_at)))));
+}
 async function loadList() {
-  const rows = await api('/api/tickets/my');
-  document.getElementById('list').replaceChildren(...rows.map(t =>
-    el('tr', {class: 'row', onclick: () => openTicket(t.ticket_id)},
-      el('td', {}, t.ticket_id), el('td', {}, t.subject), el('td', {}, t.status),
-      el('td', {}, t.created_at.slice(0, 16).replace('T', ' ')))));
+  rows = await api('/api/tickets/my');
+  const sf = document.getElementById('sf'), keep = sf.value;
+  sf.replaceChildren(el('option', {value: ''}, 'All statuses'), ...[...new Set(rows.map(r => r.status))].map(s => el('option', {value: s}, label(s))));
+  sf.value = keep; renderList();
 }
-
+function progress(status) {
+  if (status === 'waiting_for_you') status = 'in_progress';
+  const idx = Math.max(0, FLOW.findIndex(([k]) => k === status));
+  return el('div', {class: 'steps'}, ...FLOW.map(([k, l], i) => el('div', {class: 'step' + (i <= idx ? ' done' : '') + (i === idx ? ' now' : '')}, l)));
+}
 function replyForm(t) {
-  if (t.status === 'closed') return el('p', {class: 'muted'}, 'This ticket is closed.');
-  const box = el('textarea', {rows: 3, placeholder: 'Write a reply', maxlength: '4000'});
-  return el('div', {}, box, el('button', {onclick: async () => {
-    try {
-      await api('/api/tickets/' + encodeURIComponent(t.ticket_id) + '/reply', {method: 'POST', body: {body: box.value}});
-      await openTicket(t.ticket_id);
-      await loadList();
-    } catch (err) { alert(err.message); }
-  }}, 'Send reply'));
+  if (t.status === 'closed') return el('p', {class: 'muted'}, 'This ticket is closed. Please open a new ticket if you still need help.');
+  const box = el('textarea', {rows: 3, placeholder: t.status === 'waiting_for_you' ? 'The team is waiting for your answer...' : 'Write a reply', maxlength: '4000'});
+  const send = el('button', {onclick: async () => {
+    if (!box.value.trim()) return toast('Please write a message first.', 'error');
+    send.disabled = true;
+    try { await api('/api/tickets/' + encodeURIComponent(t.ticket_id) + '/reply', {method: 'POST', body: {body: box.value}});
+      toast('Reply sent.', 'success'); await openTicket(t.ticket_id); await loadList(); }
+    catch (err) { toast(err.message, 'error'); send.disabled = false; }
+  }}, 'Send reply');
+  return el('div', {}, box, send);
 }
-
 async function openTicket(id) {
+  currentId = id; renderList();
   const t = await api('/api/tickets/' + encodeURIComponent(id));
-  const box = document.getElementById('detail');
-  box.hidden = false;
-  box.replaceChildren(
-    el('h2', {}, t.ticket_id + ' - ' + t.subject),
-    el('p', {}, t.description),
-    el('p', {class: 'muted'}, 'Status: ' + t.status),
-    ...(t.resolution_summary ? [el('p', {}, 'Resolution: ' + t.resolution_summary)] : []),
-    ...t.replies.map(r => el('p', {}, el('strong', {}, r.from + ': '), r.body)),
+  document.getElementById('detail').replaceChildren(
+    el('div', {class: 'toolbar'}, el('h2', {style: 'margin:0'}, t.subject), statusBadge(t.status)),
+    el('p', {class: 'muted'}, t.ticket_id + ' - opened ' + fmtDate(t.created_at)),
+    progress(t.status),
+    t.status === 'waiting_for_you' ? el('div', {class: 'card flat'}, 'We need more information from you. Please reply below.') : '',
+    el('div', {class: 'thread'},
+      el('div', {class: 'bubble mine'}, el('div', {class: 'who'}, 'You (original request)'), t.description),
+      ...t.replies.map(r => el('div', {class: 'bubble' + (r.from === 'you' ? ' mine' : '')}, el('div', {class: 'who'}, (r.from === 'you' ? 'You' : 'Support team') + ' - ' + ago(r.created_at)), r.body))),
+    ...(t.resolution_summary ? [el('div', {class: 'card flat'}, el('strong', {}, 'Resolution: '), t.resolution_summary)] : []),
     replyForm(t));
 }
-
+const desc = document.querySelector('textarea[name=description]');
+desc.addEventListener('input', () => { document.getElementById('count').textContent = desc.value.length + ' / 4000'; });
+document.getElementById('q').addEventListener('input', renderList);
+document.getElementById('sf').addEventListener('change', renderList);
 document.getElementById('new').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const msg = document.getElementById('msg');
-  msg.textContent = 'Submitting...';
+  const msg = document.getElementById('msg'), btn = document.getElementById('submit');
+  btn.disabled = true; msg.textContent = 'Submitting...';
   try {
     const t = await api('/api/tickets', {method: 'POST', headers: {'Idempotency-Key': idempotencyKey},
       body: {subject: e.target.subject.value, description: e.target.description.value}});
-    msg.textContent = 'Received: ' + t.ticket_id;
-    e.target.reset();
-    idempotencyKey = newKey();
-    await loadList();
-  } catch (err) {
-    msg.textContent = err.message + ' (pressing Submit again is safe)';
-  }
+    toast('Ticket ' + t.ticket_id + ' received.', 'success'); msg.textContent = '';
+    e.target.reset(); document.getElementById('count').textContent = '0 / 4000';
+    idempotencyKey = newKey(); await loadList(); openTicket(t.ticket_id);
+  } catch (err) { msg.textContent = err.message + ' (pressing Submit again is safe)'; }
+  btn.disabled = false;
 });
 loadList();
+setInterval(() => { loadList().catch(() => {}); }, 30000);
 </script>
 {% endblock %}

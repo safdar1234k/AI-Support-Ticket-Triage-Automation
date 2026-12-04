@@ -8,11 +8,21 @@
   <link rel='stylesheet' href='{{ url_for('static', filename='style.css') }}'>
 </head>
 <body>
-  <header>
-    <strong>Support Triage</strong>
-    {% if user %}<span>{{ user.name }} ({{ user.role }}) <button id='logout' class='link'>Log out</button></span>{% endif %}
+  <header class='topbar'>
+    <a class='brand' href='/' style='text-decoration:none'><span class='logo'>&#127915;</span>Support Triage</a>
+    {% if user %}
+    <nav class='main'>
+      {% if user.role == 'customer' %}<a href='/portal' class='active'>My tickets</a>{% endif %}
+      {% if user.role in ('agent', 'supervisor') %}<a href='/agent' {% if request.path == '/agent' %}class='active'{% endif %}>Workspace</a>{% endif %}
+      {% if user.role in ('supervisor', 'admin') %}<a href='/admin' {% if request.path == '/admin' %}class='active'{% endif %}>{{ 'Admin' if user.role == 'admin' else 'Supervisor dashboard' }}</a>{% endif %}
+    </nav>
+    <span class='spacer'></span>
+    <span class='userchip'><span class='avatar'>{{ user.name[:1]|upper }}</span><span>{{ user.name }}<br><small style='opacity:.7;text-transform:capitalize'>{{ user.role }}</small></span>
+      <button id='logout' class='link'>Log out</button></span>
+    {% endif %}
   </header>
   <main>{% block content %}{% endblock %}</main>
+  <div id='toasts'></div>
   <script src='{{ url_for('static', filename='app.js') }}'></script>
   {% block scripts %}{% endblock %}
 </body>

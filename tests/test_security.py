@@ -131,3 +131,15 @@ def test_very_short_description_is_rejected_before_any_ai_call(client, db, monke
     h = login(client, 'c@example.test')
     r = client.post('/api/tickets', json={'subject': 'Help me', 'description': 'broken'}, headers={**h, 'Idempotency-Key': 'key-12345678'})
     assert r.status_code == 422 and calls == []
+
+
+def test_admin_can_view_workload_and_departments_but_customer_cannot(app, client, db):
+    make_user(db, 'admin', 'admin@example.test')
+    make_user(db, 'customer', 'c@example.test')
+    h = login(client, 'admin@example.test')
+    assert client.get('/api/supervisor/workload', headers=h).status_code == 200
+    data = client.get('/api/admin/departments', headers=h).get_json()['data']
+    assert 'Billing Support' in data['departments'] and data['categories']
+    other = app.test_client()
+    h2 = login(other, 'c@example.test')
+    assert other.get('/api/admin/departments', headers=h2).status_code == 403
